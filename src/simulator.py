@@ -10,11 +10,12 @@ from .trader import Trader
 from .market_maker import MarketMaker
 from .expected_value_market import ExpectedValueMarket
 from .order import Order
+from .market import OrderRequest
 
 
 class Simulation:
-    def __init__(self, num_steps: int, num_traders: int, num_market_makers: int,
-                tick_size: float = 5.0, initial_price: float = 10000.0, fv_volatility: float = 1.0,
+    def __init__(self, num_steps: int, num_traders: int,
+                 tick_size: float = 5.0, initial_price: float = 10000.0, fv_volatility: float = 1.0,
                  debug_mode: bool = False):
         self.num_steps = int(num_steps)
         self.market = Market(tick_size=tick_size)
@@ -23,12 +24,12 @@ class Simulation:
         # create traders and market makers (parameters kept same as original defaults)
         self.traders = [
             Trader(f"trader_{i}", trading_prob=0.2, expected_value_market=self.expected_value_market,
-                   direction_std=1.0, trade_size_mean=1.0, trade_size_std=0.6)
+                     direction_std=1.0, trade_size_mean=1.0, trade_size_std=0.6)
             for i in range(int(num_traders))
         ]
         self.market_makers = [
-            MarketMaker(f"mm_{i}", 1_000_000.0, initial_price, 0.000001, 0.5, 1.0, tick_size=tick_size)
-            for i in range(int(num_market_makers))
+            MarketMaker("mm_0", 1_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=2, tick_size=tick_size),
+            MarketMaker("mm_1", 1_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=4, tick_size=tick_size)
         ]
 
         self.fundamental_value = float(initial_price)
@@ -45,7 +46,7 @@ class Simulation:
         # initialize market time
         self.market.time = 0
 
-    def run(self, latency_for_mms: int = 2, v_opt: int = 10):
+    def run(self, v_opt: int = 10):
         t0 = time.time()
 
         # Seed LOB with MM initial quotes (no latency)
@@ -78,24 +79,22 @@ class Simulation:
                 bids_dict, asks_dict = self.market.get_simplified_state()
                 print(f"  Book depth snapshots: bids={len(bids_dict)} asks={len(asks_dict)}")
 
-            # 1) Process latency-ready orders
-            ready = self.market.process_upcoming_orders()
-            for order in ready:
-                trades = self.market.place_order(order)
-                if trades and self.debug_mode:
-                    print("  >>> Trades from pending limit order:", trades)
-                if trades:
-                    # apply fills to all agents (MMs and traders) just like original
-                    for trade in trades:
-                        for mm in self.market_makers:
-                            mm.process_fill(trade)
-                        for tr in self.traders:
-                            tr.process_fill(trade)
+            # 1) Process latency-ready orders from the upcoming heap
+            trades_from_upcoming = self.market.process_upcoming_requests()
+            if trades_from_upcoming and self.debug_mode:
+                 print("  >>> Trades from pending limit order:", trades_from_upcoming)
+            for trade in trades_from_upcoming:
+                 for mm in self.market_makers:
+                      mm.process_fill(trade)
+                 for tr in self.traders:
+                      tr.process_fill(trade)
 
             # 2) Market makers manage orders (send new limit orders into latency queue)
             for mm in self.market_makers:
                 mm.update_state(self.market.get_market_data(), self.fundamental_value)
-                mm.manage_orders(self.market, T_minus_t, latency=latency_for_mms, v_opt=v_opt)
+                mm.manage_orders(self.market, T_minus_t, v_opt=v_opt)
+                # cleanup only keep orders that are not pending cancellation
+                mm.open_orders = {oid: o for oid, o in mm.open_orders.items() if oid not in self.market.pending_cancellations}
 
             # 3) Traders produce market orders
             trader_orders = []
@@ -135,7 +134,6 @@ class Simulation:
             # update MM P/L and prune their open_orders map
             for mm in self.market_makers:
                 mm.pl_history.append(mm.get_current_pl(mid))
-                mm.open_orders = {oid: o for oid, o in mm.open_orders.items() if o.status == "OPEN"}
 
         elapsed = time.time() - t0
         print(f"Simulation finished: {self.num_steps} steps in {elapsed:.2f}s")

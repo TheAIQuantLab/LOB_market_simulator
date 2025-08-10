@@ -6,11 +6,12 @@ import numpy as np
 from .agent import Agent
 from .order import Order
 from .market import Market
+from .market import OrderRequest
 
 
 class MarketMaker(Agent):
     def __init__(self, agent_id: str, initial_cash: float, initial_price: float,
-                 risk_aversion: float, vol: float, liquidity: float,
+                 risk_aversion: float, vol: float, liquidity: float, latency = 1,
                  tick_size: float = 5.0, debug_mode: bool = False):
         super().__init__(agent_id=agent_id, initial_cash=initial_cash)
         self.gamma = float(risk_aversion)
@@ -20,6 +21,7 @@ class MarketMaker(Agent):
         self.tick_size = float(tick_size)
         self.debug_mode = bool(debug_mode)
         self.open_orders = {}  # order_id -> Order
+        self.latency = latency
 
     def update_state(self, market_data, current_fv: float = None):
         """Update internal mid reference; fall back to provided fundamental value if mid is None."""
@@ -61,14 +63,9 @@ class MarketMaker(Agent):
             return np.floor(x / self.tick_size) * self.tick_size
         return np.ceil(x / self.tick_size) * self.tick_size
 
-    def manage_orders(self, market: Market, T_minus_t: int, latency: int = 2, v_opt: int = 10):
+    def manage_orders(self, market: Market, T_minus_t: int, v_opt: int = 10):
         """
         Synchronize internal desired quote book with market orders.
-
-        NOTE: preserves the original logic/semantics: when reducing an existing order,
-        the original code computed 'reduce_by = order.initial_size - desired_size' and
-        passed that value to market.update_order(order, reduce_by). To keep behaviour identical,
-        we retain that call pattern here (even though it's a non-intuitive semantics).
         """
         if self.debug_mode:
             print(f"--- {self.agent_id} manage @ t={market.time} ---")
@@ -86,12 +83,14 @@ class MarketMaker(Agent):
                     # perfect match
                     remaining.pop(key, None)
                 elif desired_size < order.initial_size:
-                    # original code computed reduce_by = initial - desired and passed that into market.update_order
-                    reduce_by = order.initial_size - desired_size
-                    if self.debug_mode:
-                        print(f"  Reducing order {oid} size from {order.initial_size} to {desired_size} (calling update_order with {reduce_by})")
-                    market.update_order(order, reduce_by)  # preserve original behaviour
-                    order.initial_size = desired_size
+                    # need to reduce order size
+                    new_size = desired_size
+                    market.add_cancel_request_with_latency(oid, self.latency)
+                    market.add_order_with_latency(
+                        OrderRequest('LIMIT', self.agent_id, oid, order.side, new_size, order.price), self.latency
+                    )
+                    order.initial_size = new_size # Update local view
+                    order.size = new_size
                     remaining.pop(key, None)
                 else:
                     # need additional volume beyond existing order
@@ -104,23 +103,17 @@ class MarketMaker(Agent):
         for oid in to_cancel:
             if self.debug_mode:
                 print(f"  Cancel {oid}")
-            market.cancel_order(oid)
+            market.add_cancel_request_with_latency(oid, self.latency)
             self.open_orders.pop(oid, None)
 
         # place remaining quotes with latency
         for (side, price), size in remaining.items():
             new_order = Order(self.agent_id, side, float(price), int(size), 'LIMIT', market.time)
             self.open_orders[new_order.order_id] = new_order
-            market.add_order_with_latency(new_order, latency)
+            request = OrderRequest('LIMIT', self.agent_id, new_order.order_id, side, int(size), float(price))
+            market.add_order_with_latency(request, self.latency)
             if self.debug_mode:
                 print(f"  Place {new_order.order_id} {side} {size}@{price}")
-
-        # cleanup only keep OPEN orders
-        self.open_orders = {oid: o for oid, o in self.open_orders.items() if o.status == "OPEN"}
-
-        if self.debug_mode:
-            print(f"  Open orders after manage: {len(self.open_orders)}")
-            print("-------------------------------")
 
     def process_fill(self, trade: dict):
         """
@@ -142,5 +135,4 @@ class MarketMaker(Agent):
 
                 order.size -= fill_size
                 if order.size <= 0:
-                    # fully filled -> remove
                     self.open_orders.pop(roid, None)
