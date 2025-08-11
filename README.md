@@ -5,18 +5,18 @@
 This project is a high-fidelity simulation framework for studying the intricate interactions between **traders, market makers, and a market with built-in latency**.
 
 The simulation has three main components:
-* **The Market Engine:** A sophisticated exchange that manages a Limit Order Book (LOB) with real-world latency.
-* **Noise Traders:** A population of bots that place random orders to create dynamic and unpredictable market activity.
-* **Market Maker Agents:** The core of the project. These are intelligent trading bots that provide liquidity and try to profit from the spread while managing risk.
+* **The Market Engine:** A realistic exchange that manages a Limit Order Book (LOB) with synthetic latency.
+* **Noise Traders:** Aa set of traders that place orders on an stochastic way following an expected value of the asset.
+* **Market Maker Agents:** The core of the project. Provide liquidity and try to profit from the spread while managing risk.
 
 ---
 
 ## How the Simulation Works
 
-The simulation runs in discrete time steps, and a lot happens in each one:
+The simulation runs in discrete time steps:
 
 1.  **Market Makers Plan:** The Market Maker bots observe the new market state and decide on their new prices and volumes. They send these new orders to the market's latency queue.
-2.  **Noise Traders Trade:** The Noise Traders act, placing aggressive orders that immediately fill against the resting orders in the LOB.
+2.  **Noise Traders Trade:** The Noise Traders trade, placing aggressive orders that immediately fill against the resting orders in the LOB.
 3.  **Order matching:** Traders market orders match when possible whith market makers pending limit orders
 4.  **Snapshot:** The final state of the market for this step is recorded for analysis.
 
