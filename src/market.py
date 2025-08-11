@@ -22,6 +22,11 @@ class OrderRequest:
 class CancelRequest:
     order_id: str
 
+@dataclass
+class ModifyRequest:
+    order_id: str
+    new_size: int
+
 class Market:
     def __init__(self, tick_size: float = 1.0):
         self.tick_size = float(tick_size)
@@ -53,6 +58,12 @@ class Market:
         heapq.heappush(self._upcoming_heap, (ready_time, self._seq, request))
         self._seq += 1
 
+    def add_modify_request_with_latency(self, order_id: str, new_size: int, latency: int = 0):
+        ready_time = self.time + int(latency) + int(np.random.exponential(1.0))
+        request = ModifyRequest(order_id, new_size)
+        heapq.heappush(self._upcoming_heap, (ready_time, self._seq, request))
+        self._seq += 1
+
     def process_upcoming_requests(self) -> List[dict]:
         trades = []
         processed_orders = []
@@ -61,13 +72,15 @@ class Market:
 
             if isinstance(request, OrderRequest):
                 order = Order(request.agent_id, request.side, request.price, request.size, request.order_type, self.time)
-                order.order_id = request.order_id # use the original ID
+                order.order_id = request.order_id
                 order.initial_size = request.size
                 trades.extend(self.place_order(order))
                 processed_orders.append(order)
             elif isinstance(request, CancelRequest):
                 self.cancel_order(request.order_id)
-        
+            elif isinstance(request, ModifyRequest):
+                self.reduce_order_size(request.order_id, request.new_size)
+
         return trades
 
     # -----------------
@@ -109,6 +122,20 @@ class Market:
         self.orders_by_id.pop(order_id, None)
         self.pending_cancellations.add(order_id)
         return True
+    
+    def reduce_order_size(self, order_id: str, reduce_size: int):
+        order = self.orders_by_id.get(order_id)
+        if order is None or order.size <= 0:
+            return False
+
+        if order.size - reduce_size <= 0:
+            # If new size is zero or negative, cancel the order
+            self.cancel_order(order_id)
+            return True
+        else:
+            # Update the size of the existing order
+            order.size = order.size - reduce_size
+            return True
 
     def place_order(self, order: Order):
         """
@@ -152,6 +179,11 @@ class Market:
         while order.size > 0:
             best_price = self._get_best_price(opp_side)
             if best_price is None:
+                break
+
+            if order.side == 'BUY' and best_price > order.price:
+                break
+            elif order.side == 'SELL' and best_price < order.price:
                 break
 
             # bound-check for incoming LIMIT order
@@ -218,19 +250,42 @@ class Market:
             mid = best_ask
         return best_bid, best_ask, mid
 
+    def get_last_trade_volumes(self, trades):
+        """Return ask_volumes and bid_volumes in form of (price: volume)"""
+        ask_volumes = {}
+        bid_volumes = {}
+        for trade in trades:
+            if trade['aggressor_side'] == 'SELL':
+                bid_volumes[trade['price']] = bid_volumes.get(trade['price'], 0) + trade['size']
+            else:
+                ask_volumes[trade['price']] = ask_volumes.get(trade['price'], 0) + trade['size']
+        return (bid_volumes, ask_volumes)
+
     def get_simplified_state(self):
-        bids = {p: sum(o.size for o in q if o.size > 0 and o.order_id not in self.pending_cancellations) for p, q in self.lob['BUY'].items() if any(o.size > 0 for o in q)}
-        asks = {p: sum(o.size for o in q if o.size > 0 and o.order_id not in self.pending_cancellations) for p, q in self.lob['SELL'].items() if any(o.size > 0 for o in q)}
-        return bids, asks
+        # Return a dictionary of lists of orders, preserving individual order details
+        bids = {p: [o for o in q if o.size > 0 and o.order_id not in self.pending_cancellations] for p, q in self.lob['BUY'].items()}
+        asks = {p: [o for o in q if o.size > 0 and o.order_id not in self.pending_cancellations] for p, q in self.lob['SELL'].items()}
+        return (bids, asks)
 
     def cleanup_lob(self):
-        """Garbage-collect cancelled/zero-size orders at level heads and remove empty levels."""
+        """Garbage-collect cancelled/zero-size orders and remove empty levels."""
         for side in ['BUY', 'SELL']:
             for price in list(self.lob[side].keys()):
                 level = self.lob[side][price]
-                while level and (level[0].order_id in self.pending_cancellations or level[0].size <= 0):
-                    if level[0].order_id in self.pending_cancellations:
-                        self.pending_cancellations.remove(level[0].order_id)
-                    level.popleft()
-                if not level:
+                
+                # Create a new deque with only the valid orders
+                new_level = deque()
+                for order in level:
+                    if order.size > 0 and order.order_id not in self.pending_cancellations:
+                        new_level.append(order)
+                    else:
+                        # Remove the order ID from the pending cancellations set if it was there
+                        if order.order_id in self.pending_cancellations:
+                            self.pending_cancellations.remove(order.order_id)
+                
+                # Replace the old level with the new one
+                self.lob[side][price] = new_level
+                
+                # Remove the price level from the LOB if it's now empty
+                if not new_level:
                     del self.lob[side][price]

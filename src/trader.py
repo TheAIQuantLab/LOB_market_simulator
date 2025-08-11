@@ -21,7 +21,7 @@ class Trader(Agent):
         # keep wealth alias for backward compatibility with older code that used .wealth
         self.wealth = self.cash
 
-    def trade(self, mid_price: float):
+    def trade(self, mid_price: float, tick_size: float):
         """
         Decide whether to place a market order. Returns (direction, size) or None.
         direction: 1 => BUY, -1 => SELL
@@ -32,8 +32,10 @@ class Trader(Agent):
         trader_mu = self.expected_value_market.mu - mid_price
         direction_signal = np.random.normal(trader_mu, self.direction_std)
         direction = 1 if direction_signal > 0 else -1
+        price = mid_price + direction_signal
+        price = np.round(price / tick_size) * tick_size  # Round to nearest tick size
         trade_size = int(max(1, np.random.lognormal(self.trade_size_mean, self.trade_size_std)))
-        return (direction, trade_size)
+        return (direction, trade_size, price)
 
     def process_fill(self, trade: dict):
         """

@@ -15,7 +15,7 @@ from .market import OrderRequest
 
 class Simulation:
     def __init__(self, num_steps: int, num_traders: int,
-                 tick_size: float = 5.0, initial_price: float = 10000.0, fv_volatility: float = 1.0,
+                 tick_size: float = 1.0, initial_price: float = 10000.0, fv_volatility: float = 1.0,
                  debug_mode: bool = False):
         self.num_steps = int(num_steps)
         self.market = Market(tick_size=tick_size)
@@ -28,8 +28,10 @@ class Simulation:
             for i in range(int(num_traders))
         ]
         self.market_makers = [
-            MarketMaker("mm_0", 1_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=2, tick_size=tick_size),
-            MarketMaker("mm_1", 1_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=4, tick_size=tick_size)
+            MarketMaker("mm_0", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=2, tick_size=tick_size),
+            MarketMaker("mm_1", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size),
+            MarketMaker("mm_2", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size),
+            MarketMaker("mm_3", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size)
         ]
 
         self.fundamental_value = float(initial_price)
@@ -48,11 +50,12 @@ class Simulation:
 
     def run(self, v_opt: int = 10):
         t0 = time.time()
+        iteration_trades = []
 
         # Seed LOB with MM initial quotes (no latency)
         for mm in self.market_makers:
             mm.update_state(self.market.get_market_data(), self.fundamental_value)
-            seed_quotes = mm.avellaneda_stoikov(self.num_steps, v_opt=v_opt)
+            seed_quotes = mm.strategy(v_opt=v_opt)
             for (side, price), size in seed_quotes.items():
                 order = Order(mm.agent_id, side, float(price), size, 'LIMIT', 0)
                 self.market.place_order(order)
@@ -60,7 +63,6 @@ class Simulation:
 
         for step in range(self.num_steps):
             self.market.time = step
-            T_minus_t = max(1, self.num_steps - step)
 
             # Market snapshot
             best_bid, best_ask, mid = self.market.get_market_data()
@@ -92,24 +94,27 @@ class Simulation:
             # 2) Market makers manage orders (send new limit orders into latency queue)
             for mm in self.market_makers:
                 mm.update_state(self.market.get_market_data(), self.fundamental_value)
-                mm.manage_orders(self.market, T_minus_t, v_opt=v_opt)
+                mm.manage_orders(self.market, v_opt=v_opt, last_iteration_trades=iteration_trades)
                 # cleanup only keep orders that are not pending cancellation
                 mm.open_orders = {oid: o for oid, o in mm.open_orders.items() if oid not in self.market.pending_cancellations}
+            
+            iteration_trades = []
 
             # 3) Traders produce market orders
             trader_orders = []
             for t in self.traders:
-                decision = t.trade(mid)
+                decision = t.trade(mid, self.market.tick_size)
                 if decision:
-                    direction, size = decision
+                    direction, size, price = decision
                     side = 'BUY' if direction == 1 else 'SELL'
-                    price = float('inf') if side == 'BUY' else 0.0  # original uses extreme prices for market orders
+                    # price = float('inf') if side == 'BUY' else 0.0  # original uses extreme prices for market orders
                     new_order = Order(t.agent_id, side, price, size, 'MARKET', self.market.time)
                     trader_orders.append(new_order)
 
             # 4) Process trader market orders (aggressors)
             for order in trader_orders:
                 trades = self.market.place_order(order)
+                iteration_trades.append(self.market.get_last_trade_volumes(trades))
                 if trades and self.debug_mode:
                     print("  >>> Trades from market order:", trades)
                 if trades:

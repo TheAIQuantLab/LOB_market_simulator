@@ -33,44 +33,58 @@ class MarketMaker(Agent):
         price = current_price if current_price is not None else self.s
         return self.cash + self.inventory * price
 
-    def avellaneda_stoikov(self, T_minus_t: int, v_opt: int = 10, levels: int = 10):
+    def strategy(self, v_opt: int = 10, levels: int = 10, gamma: float = 0.1, k: float = 0.05, spread=1, last_iteration_trades: list = None):
         """
         Return desired quotes dict { (side, price): volume }.
-        Behaviour preserved from original implementation.
         """
-        Tm = max(1, int(T_minus_t))
-        r = self.s - self.inventory * self.gamma * (self.sigma ** 2)
-        delta_half = 0.5 * self.gamma * (self.sigma ** 2) * Tm + (1.0 / self.gamma) * np.log(1.0 + self.gamma / self.k)
+        # iterate through last_iteration_trades to get price*vol of asks and bids
+        prefered_price = 0
+        if last_iteration_trades is not None and len(last_iteration_trades) > 0:
+            total_volume = 0
+            total_value = 0
+            for bid_trades, ask_trades in last_iteration_trades:
+                for price, volume in bid_trades.items():
+                    total_value += volume * price
+                    total_volume += volume
+                for price, volume in ask_trades.items():
+                    total_value += volume * price
+                    total_volume += volume
+            prefered_price = total_value / total_volume if total_volume > 0 else self.s
+        else:
+            prefered_price = self.s
 
-        bid_center = self._round_tick(r - delta_half, 'BUY')
-        ask_center = self._round_tick(r + delta_half, 'SELL')
+        inventory_skew = self.inventory * gamma
 
-        if bid_center >= ask_center:
-            ask_center = bid_center + self.tick_size
+        reference_price = prefered_price - inventory_skew
 
+        volume_skew_ask = 1 + np.tanh(k * self.inventory)
+        volume_skew_bid = 1 - np.tanh(k * self.inventory)
+
+        price_levels = np.arange(levels)
+    
+        # volumes are v_opt*level**0.25
         desired = {}
-        for i in range(levels):
-            volume = max(1, int(v_opt / np.sqrt(i + 1)))
-            p_bid = self._round_tick(bid_center - i * self.tick_size, 'BUY')
-            p_ask = self._round_tick(ask_center + i * self.tick_size, 'SELL')
-            desired[('BUY', float(p_bid))] = volume
-            desired[('SELL', float(p_ask))] = volume
+        for level in price_levels:
+            volume = v_opt * (level + 1) ** 0.25
+            ask_price = self._round_tick(reference_price + spread/2 + level * self.tick_size - 1e-6)
+            bid_price = self._round_tick(reference_price - spread/2 - level * self.tick_size + 1e-6)
+
+            desired[('SELL', ask_price)] = int(volume * volume_skew_ask)
+            desired[('BUY', bid_price)] = int(volume * volume_skew_bid)
 
         return desired
 
-    def _round_tick(self, x: float, side: str):
-        if side == 'BUY':
-            return np.floor(x / self.tick_size) * self.tick_size
-        return np.ceil(x / self.tick_size) * self.tick_size
+    def _round_tick(self, x: float):
+        return np.round(x / self.tick_size) * self.tick_size
 
-    def manage_orders(self, market: Market, T_minus_t: int, v_opt: int = 10):
+    def manage_orders(self, market: Market, v_opt: int = 10, last_iteration_trades: list = None):
         """
         Synchronize internal desired quote book with market orders.
         """
         if self.debug_mode:
             print(f"--- {self.agent_id} manage @ t={market.time} ---")
 
-        target = self.avellaneda_stoikov(T_minus_t, v_opt=v_opt)
+        target = self.strategy(v_opt=v_opt, last_iteration_trades=last_iteration_trades)
         remaining = dict(target)
 
         to_cancel = []
@@ -79,22 +93,18 @@ class MarketMaker(Agent):
             desired_size = remaining.get(key)
 
             if desired_size is not None:
-                if desired_size == order.initial_size:
+                if desired_size == order.size:
                     # perfect match
                     remaining.pop(key, None)
-                elif desired_size < order.initial_size:
+                elif desired_size < order.size:
                     # need to reduce order size
-                    new_size = desired_size
-                    market.add_cancel_request_with_latency(oid, self.latency)
-                    market.add_order_with_latency(
-                        OrderRequest('LIMIT', self.agent_id, oid, order.side, new_size, order.price), self.latency
-                    )
-                    order.initial_size = new_size # Update local view
-                    order.size = new_size
+                    reduce_size = order.size - desired_size
+                    market.add_modify_request_with_latency(order.order_id, reduce_size, self.latency)
+                    order.size = desired_size
                     remaining.pop(key, None)
-                else:
+                else: # desired_size > order.size
                     # need additional volume beyond existing order
-                    remaining[key] = desired_size - order.initial_size
+                    remaining[key] = desired_size - order.size
             else:
                 # cancel order with no desired counterpart
                 to_cancel.append(oid)
@@ -115,6 +125,18 @@ class MarketMaker(Agent):
             if self.debug_mode:
                 print(f"  Place {new_order.order_id} {side} {size}@{price}")
 
+        # sum volume for all open order for each levels of the marketmaker
+        # total_volume = {}
+        # for order in self.open_orders.values():
+        #     level = order.price // self.tick_size
+        #     total_volume[level] = total_volume.get(level, 0) + order.size
+        #     if total_volume[level] > 30:
+        #         pass
+        
+        # if self.debug_mode:
+        #     print(f"  Open orders: {len(self.open_orders)}")
+        #     print(f"  Total open order volume by level: {total_volume}")
+    
     def process_fill(self, trade: dict):
         """
         Update cash/inventory when one of my resting orders is filled.
