@@ -56,8 +56,9 @@ class Market:
 
     def process_upcoming_requests(self) -> List[dict]:
         trades: List[dict] = []
+        requests_to_add = []
         while self._upcoming_heap and self._upcoming_heap[0][0] <= self.time:
-            _, _, request = heapq.heappop(self._upcoming_heap)
+            request_time, _, request = heapq.heappop(self._upcoming_heap)
 
             if isinstance(request, OrderRequest):
                 order = Order(request.agent_id, request.side, request.price, request.size, request.order_type, self.time)
@@ -65,9 +66,20 @@ class Market:
                 order.initial_size = request.size
                 trades.extend(self.place_order(order))
             elif isinstance(request, CancelRequest):
-                self.cancel_order(request.order_id)
+                res = self.cancel_order(request.order_id)
+                if res == False: # add back to _upcoming_heap
+                    requests_to_add.append((request_time, self._seq, request))
+
+
             elif isinstance(request, ModifyRequest):
-                self.reduce_order_size(request.order_id, request.new_size)
+                res = self.reduce_order_size(request.order_id, request.new_size)
+                if res == False:  # add back to _upcoming_heap
+                    requests_to_add.append((request_time, self._seq, request))
+        
+        for request_time, _, request in requests_to_add:
+            heapq.heappush(self._upcoming_heap, (request_time, self._seq, request))
+            self._seq += 1
+
         return trades
 
     def _push_price(self, side: str, price: float) -> None:
@@ -108,7 +120,7 @@ class Market:
     
     def reduce_order_size(self, order_id: str, reduce_size: int) -> bool:
         order = self.orders_by_id.get(order_id)
-        if order is None or order.size <= 0:
+        if order is None:
             return False
 
         if order.size - reduce_size <= 0:
