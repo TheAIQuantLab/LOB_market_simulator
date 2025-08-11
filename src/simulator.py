@@ -15,7 +15,7 @@ class Simulation:
                  debug_mode: bool = False) -> None:
         self.num_steps = num_steps
         self.market = Market(tick_size=tick_size)
-        self.expected_value_market = ExpectedValueMarket(initial_price=initial_price, step_std=0.2)
+        self.expected_value_market = ExpectedValueMarket(initial_price=initial_price, step_std=0.4)
 
         self.traders: List[Trader] = [
             Trader(f"trader_{i}", trading_prob=0.2, expected_value_market=self.expected_value_market,
@@ -24,9 +24,9 @@ class Simulation:
         ]
         self.market_makers: List[MarketMaker] = [
             MarketMaker("mm_0", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=2, tick_size=tick_size),
-            MarketMaker("mm_1", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size),
-            MarketMaker("mm_2", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size),
-            MarketMaker("mm_3", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=6, tick_size=tick_size)
+            MarketMaker("mm_1", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=4, tick_size=tick_size),
+            MarketMaker("mm_2", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=4, tick_size=tick_size),
+            MarketMaker("mm_3", 10_000_000.0, initial_price, 0.00001, 0.5, 1.0, latency=4, tick_size=tick_size)
         ]
 
         self.debug_mode = debug_mode
@@ -116,6 +116,9 @@ class Simulation:
 
             for mm in self.market_makers:
                 mm.pl_history.append(mm.get_current_pl(mid))
+
+            if step % 1_000 == 0:
+                print(f"Step {step}")
 
         elapsed = time.time() - t0
         print(f"Simulation finished: {self.num_steps} steps in {elapsed:.2f}s")

@@ -41,7 +41,7 @@ def animate_order_book_bars(lob_history, price_history, num_steps, market_makers
 
     mm_colors = {}
     for i, mm_id in enumerate(mm_ids):
-        mm_colors[mm_id] = {'BUY': red_tones[i], 'SELL': green_tones[i]}
+        mm_colors[mm_id] = {'SELL': red_tones[i], 'BUY': green_tones[i]}
 
     def update(frame):
         ax.clear()
@@ -99,6 +99,11 @@ def animate_order_book_bars(lob_history, price_history, num_steps, market_makers
         ax.set_ylim(0, max(50, max_volume + 5))
 
     ani = animation.FuncAnimation(fig, update, frames=num_steps, interval=interval, blit=False)
+
+    # Save animation as GIF
+    writer = animation.PillowWriter(fps=10)
+    ani.save("OB_animation.gif", writer=writer)
+
     plt.show()
 
 def create_simulation_animation(
@@ -107,16 +112,18 @@ def create_simulation_animation(
     expected_value_history: list[float],
     lob_history: list[tuple],
     market_makers: list,
+    bid_ask_history: list[dict], # Added this new parameter
     num_steps: int,
     tick_size: float,
     filename: str = "simulation_animation.gif",
     interval: int = 50,
+    N: int = 100
 ):
     """
     Creates and saves a GIF animation of the trading simulation.
 
     The animation figure is divided into three subplots:
-    1. Top: Best Bid/Best Ask (Mid-Price) movement over time.
+    1. Top: Best Bid and Best Ask movement over time.
     2. Bottom Left: P/L (Profit/Loss) of all market makers over time.
     3. Bottom Right: Bar plot of the Limit Order Book (LOB) at each step.
 
@@ -125,13 +132,22 @@ def create_simulation_animation(
         price_history (list[float]): A list of mid-prices at each step.
         expected_value_history (list[float]): A list of expected fundamental values.
         lob_history (list[tuple]): A list of tuples, where each tuple contains the
-                                    bids and asks dictionary for a given step.
+                                     bids and asks dictionary for a given step.
         market_makers (list): A list of MarketMaker objects.
+        bid_ask_history (list[dict]): A list of dictionaries with best bids and asks.
         num_steps (int): The total number of steps in the simulation.
         tick_size (float): The minimum price increment.
         filename (str, optional): The filename for the output GIF. Defaults to "simulation_animation.gif".
         interval (int, optional): Delay between frames in milliseconds. Defaults to 50.
     """
+    # take only 100 first from the data
+    time_history = time_history[:N]
+    price_history = price_history[:N]
+    expected_value_history = expected_value_history[:N]
+    lob_history = lob_history[:N]
+    market_makers = market_makers[:N]
+    bid_ask_history = bid_ask_history[:N]
+
     # Create the main figure and a GridSpec to arrange the subplots
     fig = plt.figure(figsize=(15, 10))
     gs = GridSpec(2, 2, figure=fig, hspace=0.3, wspace=0.3)
@@ -144,7 +160,11 @@ def create_simulation_animation(
     num_mms = len(mm_ids)
     red_tones = cm.Reds(np.linspace(0.4, 1.0, num_mms))
     green_tones = cm.Greens(np.linspace(0.4, 1.0, num_mms))
-    mm_colors = {mm_id: {'BUY': red_tones[i], 'SELL': green_tones[i]} for i, mm_id in enumerate(mm_ids)}
+    mm_colors = {mm_id: {'SELL': red_tones[i], 'BUY': green_tones[i]} for i, mm_id in enumerate(mm_ids)}
+
+    # Extract best bid and best ask histories
+    best_bid_history = [data['bids'] for data in bid_ask_history]
+    best_ask_history = [data['asks'] for data in bid_ask_history]
 
     def update(frame):
         # Clear all axes for the new frame
@@ -156,14 +176,15 @@ def create_simulation_animation(
             return
 
         # -----------------
-        # Top Subplot: Price History
+        # Top Subplot: Best Bid and Best Ask
         # -----------------
-        ax_price.set_title("Mid-Price Movement", fontsize=14)
+        ax_price.set_title("Best Bid and Best Ask Movement", fontsize=14)
         ax_price.set_xlabel("Time (steps)")
         ax_price.set_ylabel("Price ($)")
         ax_price.grid(True, linestyle='--', alpha=0.7)
-        # Plot price and expected value history up to the current frame
-        ax_price.plot(time_history[:frame+1], price_history[:frame+1], label="Mid-Price", linewidth=2)
+        # Plot best bid and best ask history up to the current frame
+        ax_price.plot(time_history[:frame+1], best_bid_history[:frame+1], label="Best Bid", linewidth=2, color='green')
+        ax_price.plot(time_history[:frame+1], best_ask_history[:frame+1], label="Best Ask", linewidth=2, color='red')
         ax_price.plot(time_history[:frame+1], expected_value_history[:frame+1], label=r"Expected Value ($\mu$)", linestyle='--')
         ax_price.legend()
 
@@ -183,7 +204,7 @@ def create_simulation_animation(
         # Bottom-Right Subplot: Limit Order Book
         # -----------------
         bids_by_price, asks_by_price = lob_history[frame]
-        mid_price = price_history[frame]
+        mid_price = (best_bid_history[frame] + best_ask_history[frame]) / 2 if best_bid_history[frame] and best_ask_history[frame] else None
         ax_lob.set_title(f"Order Book at Step {frame}", fontsize=14)
         ax_lob.set_xlabel("Price ($)")
         ax_lob.set_ylabel("Total Volume")
@@ -197,7 +218,7 @@ def create_simulation_animation(
             for order in orders:
                 volume = order.size
                 ax_lob.bar(price, volume, width=tick_size * 0.8, bottom=bottom,
-                          align='center', color=mm_colors[order.agent_id]['BUY'])
+                            align='center', color=mm_colors[order.agent_id]['BUY'])
                 bottom += volume
 
         # Plot asks as stacked bars
@@ -208,7 +229,7 @@ def create_simulation_animation(
             for order in orders:
                 volume = order.size
                 ax_lob.bar(price, volume, width=tick_size * 0.8, bottom=bottom,
-                          align='center', color=mm_colors[order.agent_id]['SELL'])
+                            align='center', color=mm_colors[order.agent_id]['SELL'])
                 bottom += volume
 
         # Custom legend for LOB
@@ -220,7 +241,8 @@ def create_simulation_animation(
         ax_lob.legend(legend_handles, legend_labels, loc='upper right', fontsize=8)
 
         # Add mid-price line to the LOB plot
-        ax_lob.axvline(mid_price, linestyle='--', linewidth=2, color='gray', label=f'Mid-Price: ${mid_price:.2f}')
+        if mid_price is not None:
+            ax_lob.axvline(mid_price, linestyle='--', linewidth=2, color='gray', label=f'Mid-Price: ${mid_price:.2f}')
         ax_lob.legend()
         
         # Set a reasonable y-limit for the LOB
@@ -235,7 +257,7 @@ def create_simulation_animation(
         plt.tight_layout()
 
     # Create the animation
-    anim = animation.FuncAnimation(fig, update, frames=num_steps, interval=interval, blit=False)
+    anim = animation.FuncAnimation(fig, update, frames=N, interval=interval, blit=False)
     
     # Save the animation to a GIF file
     writer = animation.PillowWriter(fps=10)
