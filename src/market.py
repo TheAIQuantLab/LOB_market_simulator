@@ -1,13 +1,10 @@
-"""
-Market: efficient limit order book with latency queue and matching.
-"""
-
+# src/market.py
 import heapq
 import numpy as np
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import List, Dict, Tuple, Optional
-from .order import Order
+from src.order import Order
 
 @dataclass
 class OrderRequest:
@@ -28,45 +25,37 @@ class ModifyRequest:
     new_size: int
 
 class Market:
-    def __init__(self, tick_size: float = 1.0):
-        self.tick_size = float(tick_size)
-        # limit order book: side -> { price -> deque(orders) }
-        self.lob = {'BUY': defaultdict(deque), 'SELL': defaultdict(deque)}
-        # heaps for best price discovery; BUY heap stores negative prices
-        self.buy_heap = []
-        self.sell_heap = []
-        # O(1) lookup of orders
+    def __init__(self, tick_size: float = 1.0) -> None:
+        self.tick_size = tick_size
+        self.lob: Dict[str, defaultdict[float, deque[Order]]] = {'BUY': defaultdict(deque), 'SELL': defaultdict(deque)}
+        self.buy_heap: List[float] = []
+        self.sell_heap: List[float] = []
         self.orders_by_id: Dict[str, Order] = {}
-        # latency queue: heap of (ready_time, seq, request)
-        self._upcoming_heap = []
+        self._upcoming_heap: List[Tuple[int, int, OrderRequest | CancelRequest | ModifyRequest]] = []
         self._seq = 0
         self.time = 0
-        self.last_trade_price = None
-        self.pending_cancellations = set()
+        self.last_trade_price: Optional[float] = None
+        self.pending_cancellations: set[str] = set()
 
-    # -----------------
-    # latency queue
-    # -----------------
-    def add_order_with_latency(self, request: OrderRequest, latency: int = 0):
-        ready_time = self.time + int(latency) + int(np.random.exponential(1.0))  # add some random latency
+    def add_order_with_latency(self, request: OrderRequest, latency: int = 0) -> None:
+        ready_time = self.time + latency + int(np.random.exponential(1.0))
         heapq.heappush(self._upcoming_heap, (ready_time, self._seq, request))
         self._seq += 1
 
-    def add_cancel_request_with_latency(self, order_id: str, latency: int = 0):
-        ready_time = self.time + int(latency) + int(np.random.exponential(1.0))  # add some random latency
+    def add_cancel_request_with_latency(self, order_id: str, latency: int = 0) -> None:
+        ready_time = self.time + latency + int(np.random.exponential(1.0))
         request = CancelRequest(order_id)
         heapq.heappush(self._upcoming_heap, (ready_time, self._seq, request))
         self._seq += 1
 
-    def add_modify_request_with_latency(self, order_id: str, new_size: int, latency: int = 0):
-        ready_time = self.time + int(latency) + int(np.random.exponential(1.0))
+    def add_modify_request_with_latency(self, order_id: str, new_size: int, latency: int = 0) -> None:
+        ready_time = self.time + latency + int(np.random.exponential(1.0))
         request = ModifyRequest(order_id, new_size)
         heapq.heappush(self._upcoming_heap, (ready_time, self._seq, request))
         self._seq += 1
 
     def process_upcoming_requests(self) -> List[dict]:
-        trades = []
-        processed_orders = []
+        trades: List[dict] = []
         while self._upcoming_heap and self._upcoming_heap[0][0] <= self.time:
             _, _, request = heapq.heappop(self._upcoming_heap)
 
@@ -75,18 +64,13 @@ class Market:
                 order.order_id = request.order_id
                 order.initial_size = request.size
                 trades.extend(self.place_order(order))
-                processed_orders.append(order)
             elif isinstance(request, CancelRequest):
                 self.cancel_order(request.order_id)
             elif isinstance(request, ModifyRequest):
                 self.reduce_order_size(request.order_id, request.new_size)
-
         return trades
 
-    # -----------------
-    # LOB helpers
-    # -----------------
-    def _push_price(self, side: str, price: float):
+    def _push_price(self, side: str, price: float) -> None:
         if side == 'BUY':
             if -price not in self.buy_heap:
                 heapq.heappush(self.buy_heap, -price)
@@ -94,18 +78,17 @@ class Market:
             if price not in self.sell_heap:
                 heapq.heappush(self.sell_heap, price)
 
-    def _get_best_price(self, side: str):
+    def _get_best_price(self, side: str) -> Optional[float]:
         heap = self.buy_heap if side == 'BUY' else self.sell_heap
         while heap:
             price = -heap[0] if side == 'BUY' else heap[0]
             level = self.lob.get(side, {}).get(price)
             if level and any(o.size > 0 for o in level):
                 return price
-            # stale entry
-            heapq.heappop(heap)
+            heapq.heappop(heap) # Pop stale entry
         return None
 
-    def update_lob(self, order: Order):
+    def update_lob(self, order: Order) -> None:
         """Place a resting limit order into the LOB and index it."""
         if order.size <= 0 or order.order_id in self.pending_cancellations:
             return
@@ -123,26 +106,24 @@ class Market:
         self.pending_cancellations.add(order_id)
         return True
     
-    def reduce_order_size(self, order_id: str, reduce_size: int):
+    def reduce_order_size(self, order_id: str, reduce_size: int) -> bool:
         order = self.orders_by_id.get(order_id)
         if order is None or order.size <= 0:
             return False
 
         if order.size - reduce_size <= 0:
-            # If new size is zero or negative, cancel the order
             self.cancel_order(order_id)
             return True
         else:
-            # Update the size of the existing order
-            order.size = order.size - reduce_size
+            order.size -= reduce_size
             return True
 
-    def place_order(self, order: Order):
+    def place_order(self, order: Order) -> List[dict]:
         """
         Entry point for new orders (MARKET or LIMIT). Aggressor matching happens here.
         Returns list of trades generated.
         """
-        trades = []
+        trades: List[dict] = []
         if order.size <= 0:
             return trades
 
@@ -150,26 +131,21 @@ class Market:
             trades = self.match_orders(order)
             return trades
 
-        # LIMIT orders: check crossing against best opposite
         is_buy = (order.side == 'BUY')
         opp_side = 'SELL' if is_buy else 'BUY'
         best_opp_price = self._get_best_price(opp_side)
+
         if best_opp_price is not None:
-            # crossing -> aggressor match
             if (is_buy and order.price >= best_opp_price) or (not is_buy and order.price <= best_opp_price):
                 trades = self.match_orders(order)
             else:
                 self.update_lob(order)
         else:
             self.update_lob(order)
-
         return trades
 
-    # -----------------
-    # Matching engine
-    # -----------------
-    def match_orders(self, order: Order):
-        trades = []
+    def match_orders(self, order: Order) -> List[dict]:
+        trades: List[dict] = []
         if order.size <= 0:
             return trades
 
@@ -181,21 +157,14 @@ class Market:
             if best_price is None:
                 break
 
-            if order.side == 'BUY' and best_price > order.price:
+            if (is_buy and best_price > order.price) or \
+               (not is_buy and best_price < order.price):
                 break
-            elif order.side == 'SELL' and best_price < order.price:
-                break
-
-            # bound-check for incoming LIMIT order
-            if order.order_type == 'LIMIT':
-                if (is_buy and best_price > order.price) or (not is_buy and best_price < order.price):
-                    break
 
             level = self.lob[opp_side][best_price]
 
             while order.size > 0 and level:
                 resting = level[0]
-                # skip cancelled restings
                 if resting.order_id in self.pending_cancellations or resting.size <= 0:
                     level.popleft()
                     if resting.order_id in self.orders_by_id:
@@ -223,10 +192,8 @@ class Market:
                     level.popleft()
 
             if not level:
-                # delete empty level entry
                 del self.lob[opp_side][best_price]
 
-        # leftover of LIMIT becomes resting
         if order.size > 0 and order.order_type == 'LIMIT':
             self.update_lob(order)
 
@@ -235,13 +202,10 @@ class Market:
             
         return trades
 
-    # -----------------
-    # utilities / snapshots
-    # -----------------
-    def get_market_data(self):
+    def get_market_data(self) -> Tuple[Optional[float], Optional[float], Optional[float]]:
         best_bid = self._get_best_price('BUY')
         best_ask = self._get_best_price('SELL')
-        mid = None
+        mid: Optional[float] = None
         if best_bid is not None and best_ask is not None:
             mid = (best_bid + best_ask) / 2.0
         elif best_bid is not None:
@@ -250,10 +214,10 @@ class Market:
             mid = best_ask
         return best_bid, best_ask, mid
 
-    def get_last_trade_volumes(self, trades):
+    def get_last_trade_volumes(self, trades: List[dict]) -> Tuple[Dict[float, int], Dict[float, int]]:
         """Return ask_volumes and bid_volumes in form of (price: volume)"""
-        ask_volumes = {}
-        bid_volumes = {}
+        ask_volumes: Dict[float, int] = {}
+        bid_volumes: Dict[float, int] = {}
         for trade in trades:
             if trade['aggressor_side'] == 'SELL':
                 bid_volumes[trade['price']] = bid_volumes.get(trade['price'], 0) + trade['size']
@@ -261,31 +225,27 @@ class Market:
                 ask_volumes[trade['price']] = ask_volumes.get(trade['price'], 0) + trade['size']
         return (bid_volumes, ask_volumes)
 
-    def get_simplified_state(self):
+    def get_simplified_state(self) -> Tuple[Dict[float, List[Order]], Dict[float, List[Order]]]:
         # Return a dictionary of lists of orders, preserving individual order details
         bids = {p: [o for o in q if o.size > 0 and o.order_id not in self.pending_cancellations] for p, q in self.lob['BUY'].items()}
         asks = {p: [o for o in q if o.size > 0 and o.order_id not in self.pending_cancellations] for p, q in self.lob['SELL'].items()}
         return (bids, asks)
 
-    def cleanup_lob(self):
+    def cleanup_lob(self) -> None:
         """Garbage-collect cancelled/zero-size orders and remove empty levels."""
         for side in ['BUY', 'SELL']:
             for price in list(self.lob[side].keys()):
                 level = self.lob[side][price]
                 
-                # Create a new deque with only the valid orders
                 new_level = deque()
                 for order in level:
                     if order.size > 0 and order.order_id not in self.pending_cancellations:
                         new_level.append(order)
                     else:
-                        # Remove the order ID from the pending cancellations set if it was there
                         if order.order_id in self.pending_cancellations:
                             self.pending_cancellations.remove(order.order_id)
                 
-                # Replace the old level with the new one
                 self.lob[side][price] = new_level
                 
-                # Remove the price level from the LOB if it's now empty
                 if not new_level:
                     del self.lob[side][price]
