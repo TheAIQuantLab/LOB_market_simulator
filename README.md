@@ -2,7 +2,7 @@
 
 ![Simulation Animation](simulation_animation_1.gif)
 
-This project is a high-fidelity simulation framework for studying the intricate interactions between **traders, market makers, and a market with built-in latency**.
+This project is a simulation framework for studying the dynamics between **traders, market makers, and a market with built-in latency and queue managment**.
 
 The simulation has three main components:
 * **The Market Engine:** A realistic exchange that manages a Limit Order Book (LOB) with synthetic latency.
@@ -48,3 +48,4 @@ Our strategic bot is designed to be quick, smart and risk-aware, its been quite 
  - add traders strategy (momentum)
  - set expected value market with stochastic variance - Heston style
  - looks like somewhere there is a bottleneck for longer runs (+3000 steps)
+ - use real market level 2 data 
