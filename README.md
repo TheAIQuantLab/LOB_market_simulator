@@ -1,4 +1,4 @@
-### An Agent-Based Market Making Simulation
+### Traders, Market Makers and Matching Engine Dynamics Simulation
 
 ![Simulation Animation](simulation_animation_1.gif)
 
